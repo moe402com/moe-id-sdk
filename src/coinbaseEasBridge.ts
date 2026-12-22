@@ -2,10 +2,10 @@
  * Real On-Chain Coinbase Verifications (Base EAS) Bridge (`coinbaseEasBridge.ts`).
  *
  * Reads live non-revoked Ethereum Attestation Service (EAS) records from Base Mainnet
- * so any human who verified ONCE with Coinbase Verifications can mint an unlinkable,
- * Zero-PII, Post-Quantum (`ML-DSA-65` + `EIP-712`) MoE-ID Passport usable across all 7 chains.
+ * and strictly verifies: attester == Coinbase canonical attester, schema == expected schema,
+ * recipient == queried wallet, revocationTime == 0, and non-expired.
  *
- * Zero external API keys — pure public Base Mainnet `eth_call` with multi-RPC failover.
+ * Browser-safe (guards `process.env`) with zero external API keys.
  */
 
 import { createPublicClient, fallback, http, isAddress, parseAbi, type Address, type Hex } from "viem";
@@ -13,6 +13,7 @@ import { base } from "viem/chains";
 
 export const COINBASE_EAS_INDEXER_BASE = "0x2c7eE1E5f416dfF40054c27A62f7B357C4E8619C" as Address;
 export const BASE_EAS_CONTRACT = "0x4200000000000000000000000000000000000021" as Address;
+export const COINBASE_EAS_ATTESTER_BASE = "0x357458739F90461b99789350868CD7CF330Dd7EE" as Address;
 
 export const COINBASE_VERIFIED_ACCOUNT_SCHEMA =
   "0xf8b05c79f090979bf4a80270aba232dff11a10d9ca55c4f88de95317970f0de9" as Hex;
@@ -38,11 +39,14 @@ export interface CoinbaseEasVerificationResult {
   countryAttestationUid: Hex | null;
   provider: "Coinbase Verifications (Base EAS)";
   indexerContract: Address;
+  attesterContract: Address;
   portableCrossChain: true;
 }
 
-function createBaseEasClient() {
-  const customRpc = process.env.BASE_MAINNET_RPC_URL?.trim();
+function createBaseEasClient(rpcUrlOverride?: string) {
+  const envRpc =
+    typeof process !== "undefined" && process.env ? process.env.BASE_MAINNET_RPC_URL?.trim() : undefined;
+  const customRpc = rpcUrlOverride?.trim() || envRpc;
   const transports = [
     ...(customRpc ? [http(customRpc, { timeout: 4000, retryCount: 0 })] : []),
     http("https://base-rpc.publicnode.com", { timeout: 4000, retryCount: 0 }),
@@ -52,9 +56,11 @@ function createBaseEasClient() {
   return createPublicClient({ chain: base, transport: fallback(transports) });
 }
 
-async function isActiveEasAttestation(
+async function isActiveCoinbaseAttestation(
   client: ReturnType<typeof createBaseEasClient>,
-  uid: Hex
+  uid: Hex,
+  expectedRecipient: Address,
+  expectedSchema: Hex
 ): Promise<boolean> {
   if (!uid || uid.toLowerCase() === ZERO_BYTES32) return false;
   try {
@@ -65,9 +71,13 @@ async function isActiveEasAttestation(
       args: [uid],
     });
     const nowSec = BigInt(Math.floor(Date.now() / 1000));
+    const uidMatches = att.uid.toLowerCase() === uid.toLowerCase();
+    const attesterMatches = att.attester.toLowerCase() === COINBASE_EAS_ATTESTER_BASE.toLowerCase();
+    const schemaMatches = att.schema.toLowerCase() === expectedSchema.toLowerCase();
+    const recipientMatches = att.recipient.toLowerCase() === expectedRecipient.toLowerCase();
     const notRevoked = att.revocationTime === 0n;
     const notExpired = att.expirationTime === 0n || att.expirationTime > nowSec;
-    return att.uid.toLowerCase() === uid.toLowerCase() && notRevoked && notExpired;
+    return uidMatches && attesterMatches && schemaMatches && recipientMatches && notRevoked && notExpired;
   } catch {
     return false;
   }
@@ -75,7 +85,7 @@ async function isActiveEasAttestation(
 
 export async function checkCoinbaseVerificationsOnBase(
   walletAddress: string,
-  options?: { skipLiveRpc?: boolean }
+  options?: { skipLiveRpc?: boolean; rpcUrl?: string }
 ): Promise<CoinbaseEasVerificationResult> {
   const empty: CoinbaseEasVerificationResult = {
     checkedOnBase: false,
@@ -86,6 +96,7 @@ export async function checkCoinbaseVerificationsOnBase(
     countryAttestationUid: null,
     provider: "Coinbase Verifications (Base EAS)",
     indexerContract: COINBASE_EAS_INDEXER_BASE,
+    attesterContract: COINBASE_EAS_ATTESTER_BASE,
     portableCrossChain: true,
   };
 
@@ -94,7 +105,7 @@ export async function checkCoinbaseVerificationsOnBase(
   }
 
   try {
-    const client = createBaseEasClient();
+    const client = createBaseEasClient(options?.rpcUrl);
     const addr = walletAddress as Address;
     const [acctUid, countryUid] = await Promise.all([
       client.readContract({
@@ -114,8 +125,8 @@ export async function checkCoinbaseVerificationsOnBase(
     ]);
 
     const [acctActive, countryActive] = await Promise.all([
-      isActiveEasAttestation(client, acctUid),
-      isActiveEasAttestation(client, countryUid),
+      isActiveCoinbaseAttestation(client, acctUid, addr, COINBASE_VERIFIED_ACCOUNT_SCHEMA),
+      isActiveCoinbaseAttestation(client, countryUid, addr, COINBASE_VERIFIED_COUNTRY_SCHEMA),
     ]);
 
     return {
@@ -127,6 +138,7 @@ export async function checkCoinbaseVerificationsOnBase(
       countryAttestationUid: countryActive ? countryUid : null,
       provider: "Coinbase Verifications (Base EAS)",
       indexerContract: COINBASE_EAS_INDEXER_BASE,
+      attesterContract: COINBASE_EAS_ATTESTER_BASE,
       portableCrossChain: true,
     };
   } catch {

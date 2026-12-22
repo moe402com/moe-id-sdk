@@ -2,14 +2,13 @@
  * MoE-ID Local Biometric Vault (`biometricVault.ts`)
  *
  * Stores Zero-PII Identity Cards, Local-RAM Secret Salts, and Delegated Agent Passports
- * strictly encrypted on the user's own phone/device (0 bytes ever sent to any server).
+ * strictly encrypted on the user's own device (0 bytes sent to any server).
  *
- * Security Layers:
- *   1. Hardware Secure Enclave (Apple Face ID / Touch ID, Android StrongBox) via WebAuthn PRF
- *      -> derives an AES-256-GCM vault key directly from non-extractable hardware silicon.
- *   2. Automatic Fallback (desktop browsers without WebAuthn PRF): PBKDF2-SHA256 (250,000 iters)
- *      -> derives an AES-256-GCM key locally from a user-chosen device PIN/passphrase.
- *   3. AES-256-GCM is 128-bit Post-Quantum safe against Grover's algorithm.
+ * Security Hardening:
+ *   - WebAuthn PRF (Face ID / Touch ID / Android StrongBox) -> HKDF-SHA256 -> AES-256-GCM
+ *   - Passphrase fallback: enforces >= 10 chars + PBKDF2-SHA256 (600,000 iterations, OWASP 2024+)
+ *   - Refuses to overwrite an existing local vault unless `{ overwrite: true }` is passed
+ *   - Encrypted JSON export/import helpers defend against Safari 7-day ITP storage eviction
  */
 
 import { bytesToHex, hexToBytesStrict } from "./postQuantumIdentity.js";
@@ -48,6 +47,7 @@ interface StoredEncryptedVault {
   method: VaultUnlockMethod;
   credentialIdB64?: string;
   kdfSaltHex: string;
+  kdfIterations?: number;
   ivHex: string;
   ciphertextHex: string;
   updatedAt: string;
@@ -55,6 +55,8 @@ interface StoredEncryptedVault {
 
 const VAULT_STORAGE_KEY = "moe402:moe-id-vault:v1";
 const PRF_EVAL_INPUT = new TextEncoder().encode("moe402-id-secure-enclave-aes256-vault-v1");
+export const MIN_VAULT_PASSPHRASE_LENGTH = 10;
+export const DEFAULT_PBKDF2_ITERATIONS = 600_000;
 
 function toBase64Url(buf: ArrayBuffer | Uint8Array): string {
   const bytes = buf instanceof Uint8Array ? buf : new Uint8Array(buf);
@@ -100,7 +102,11 @@ export async function deriveAes256KeyFromRawSecret(rawBytes: Uint8Array, salt: U
   );
 }
 
-export async function deriveAes256KeyFromPassphrase(passphrase: string, salt: Uint8Array): Promise<CryptoKey> {
+export async function deriveAes256KeyFromPassphrase(
+  passphrase: string,
+  salt: Uint8Array,
+  iterations = DEFAULT_PBKDF2_ITERATIONS
+): Promise<CryptoKey> {
   const keyMaterial = await globalThis.crypto.subtle.importKey(
     "raw",
     toArrayBuffer(new TextEncoder().encode(passphrase)),
@@ -113,7 +119,7 @@ export async function deriveAes256KeyFromPassphrase(passphrase: string, salt: Ui
       name: "PBKDF2",
       hash: "SHA-256",
       salt: toArrayBuffer(salt),
-      iterations: 250_000,
+      iterations,
     },
     keyMaterial,
     { name: "AES-GCM", length: 256 },
@@ -179,6 +185,23 @@ export function getStoredVaultMetadata(): {
   }
 }
 
+export function exportEncryptedVaultJson(): string | null {
+  if (typeof window === "undefined") return null;
+  return window.localStorage.getItem(VAULT_STORAGE_KEY);
+}
+
+export function importEncryptedVaultJson(rawJson: string, options?: { overwrite?: boolean }): void {
+  if (typeof window === "undefined") throw new Error("Browser storage required.");
+  if (!options?.overwrite && getStoredVaultMetadata().exists) {
+    throw new Error("A local vault already exists on this device. Wipe or pass { overwrite: true } first.");
+  }
+  const parsed = JSON.parse(rawJson) as StoredEncryptedVault;
+  if (!parsed || parsed.version !== 1 || !parsed.ciphertextHex || !parsed.ivHex || !parsed.kdfSaltHex) {
+    throw new Error("Invalid encrypted MoE-ID vault backup JSON.");
+  }
+  window.localStorage.setItem(VAULT_STORAGE_KEY, JSON.stringify(parsed));
+}
+
 export async function isPlatformPasskeyAvailable(): Promise<boolean> {
   if (typeof window === "undefined" || !window.PublicKeyCredential) return false;
   try {
@@ -195,16 +218,19 @@ interface PrfExtensionResult {
   };
 }
 
-/**
- * Attempts to create a Face ID / Touch ID / StrongBox Passkey with WebAuthn PRF
- * and immediately initialize an AES-256-GCM local vault locked by the Secure Enclave.
- */
-export async function createSecureEnclaveVault(): Promise<
+export async function createSecureEnclaveVault(options?: { overwrite?: boolean }): Promise<
   | { ok: true; key: CryptoKey; method: "secure_enclave_passkey"; payload: VaultStatePayload }
   | { ok: false; reason: string; fallbackRecommended: boolean }
 > {
   if (typeof window === "undefined" || !navigator.credentials) {
     return { ok: false, reason: "WebAuthn is unavailable in this browser.", fallbackRecommended: true };
+  }
+  if (!options?.overwrite && getStoredVaultMetadata().exists) {
+    return {
+      ok: false,
+      reason: "A local vault already exists on this device. Unlock or export & wipe it first before creating a new one.",
+      fallbackRecommended: false,
+    };
   }
 
   try {
@@ -222,8 +248,8 @@ export async function createSecureEnclaveVault(): Promise<
           displayName: "MoE-ID Local Device Vault",
         },
         pubKeyCredParams: [
-          { type: "public-key", alg: -7 }, // ES256 (Secure Enclave P-256)
-          { type: "public-key", alg: -257 }, // RS256 fallback
+          { type: "public-key", alg: -7 },
+          { type: "public-key", alg: -257 },
         ],
         authenticatorSelection: {
           authenticatorAttachment: "platform",
@@ -244,7 +270,6 @@ export async function createSecureEnclaveVault(): Promise<
     const ext = cred.getClientExtensionResults() as PrfExtensionResult;
     let prfBytes: Uint8Array | null = ext?.prf?.results?.first ? new Uint8Array(ext.prf.results.first) : null;
 
-    // Some iOS Safari versions enable PRF on create() and return output on the first get() assertion
     if (!prfBytes && ext?.prf?.enabled) {
       const assertCred = (await navigator.credentials.get({
         publicKey: {
@@ -267,7 +292,7 @@ export async function createSecureEnclaveVault(): Promise<
     if (!prfBytes || prfBytes.length < 16) {
       return {
         ok: false,
-        reason: "This browser/device did not return WebAuthn PRF hardware entropy. Use a Local AES-256 Passphrase instead.",
+        reason: "This browser/device did not return WebAuthn PRF entropy. Use a Local AES-256 Passphrase instead.",
         fallbackRecommended: true,
       };
     }
@@ -327,7 +352,7 @@ export async function unlockSecureEnclaveVault(): Promise<
     const ext = assertion?.getClientExtensionResults() as PrfExtensionResult | undefined;
     const prfFirst = ext?.prf?.results?.first;
     if (!prfFirst) {
-      return { ok: false, reason: "Secure Enclave did not return PRF unlock key." };
+      return { ok: false, reason: "Biometric authenticator did not return PRF unlock entropy." };
     }
     const salt = hexToBytesStrict(stored.kdfSaltHex);
     if (!salt) return { ok: false, reason: "Corrupted vault salt." };
@@ -340,22 +365,31 @@ export async function unlockSecureEnclaveVault(): Promise<
   }
 }
 
-export async function createPassphraseVault(passphrase: string): Promise<{
+export async function createPassphraseVault(
+  passphrase: string,
+  options?: { overwrite?: boolean }
+): Promise<{
   key: CryptoKey;
   method: "device_passphrase";
   payload: VaultStatePayload;
 }> {
-  if (passphrase.trim().length < 6) {
-    throw new Error("Choose a device passphrase or PIN of at least 6 characters.");
+  if (!options?.overwrite && getStoredVaultMetadata().exists) {
+    throw new Error(
+      "A local vault already exists on this device. Unlock or export & wipe it first before creating a new one."
+    );
+  }
+  if (passphrase.trim().length < MIN_VAULT_PASSPHRASE_LENGTH) {
+    throw new Error(`Choose a strong device passphrase of at least ${MIN_VAULT_PASSPHRASE_LENGTH} characters.`);
   }
   const kdfSalt = globalThis.crypto.getRandomValues(new Uint8Array(16));
-  const key = await deriveAes256KeyFromPassphrase(passphrase, kdfSalt);
+  const key = await deriveAes256KeyFromPassphrase(passphrase, kdfSalt, DEFAULT_PBKDF2_ITERATIONS);
   const initial: VaultStatePayload = { version: 1, updatedAt: new Date().toISOString(), cards: [] };
   const { ivHex, ciphertextHex } = await encryptVaultPayload(key, initial);
   const stored: StoredEncryptedVault = {
     version: 1,
     method: "device_passphrase",
     kdfSaltHex: bytesToHex(kdfSalt),
+    kdfIterations: DEFAULT_PBKDF2_ITERATIONS,
     ivHex,
     ciphertextHex,
     updatedAt: initial.updatedAt,
@@ -373,7 +407,8 @@ export async function unlockPassphraseVault(passphrase: string): Promise<{
   const stored = JSON.parse(raw) as StoredEncryptedVault;
   const salt = hexToBytesStrict(stored.kdfSaltHex);
   if (!salt) throw new Error("Corrupted vault salt.");
-  const key = await deriveAes256KeyFromPassphrase(passphrase, salt);
+  const iterations = stored.kdfIterations ?? 250_000; // Backward compatible with v1 vaults
+  const key = await deriveAes256KeyFromPassphrase(passphrase, salt, iterations);
   try {
     const payload = await decryptVaultPayload(key, stored.ivHex, stored.ciphertextHex);
     return { key, payload };

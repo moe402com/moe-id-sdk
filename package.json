@@ -29,6 +29,13 @@
   ],
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
+  "files": [
+    "dist",
+    "contracts",
+    "LICENSE",
+    "README.md",
+    "SECURITY.md"
+  ],
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",

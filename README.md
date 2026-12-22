@@ -1,6 +1,6 @@
 # MoE-ID SDK (`@moe402/moe-id-sdk`)
 
-> **Open-source Zero-PII Post-Quantum Digital Identity (`NIST FIPS 204 ML-DSA-65` + `EIP-712`), Phone Secure Enclave Vault (`AES-256-GCM`), Physical NFC Passport & Base EAS Bridge, and Human → AI Agent Delegation SDK for [MoE402](https://moe402.com/id).**
+> **Open-source Zero-PII Post-Quantum Digital Identity (`NIST FIPS 204 ML-DSA-65` + `EIP-712`), Browser/Phone Encrypted Vault (`AES-256-GCM` + WebAuthn PRF), Base EAS Bridge, and Fail-Closed Passport Verifier for [MoE402](https://moe402.com/id).**
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](./LICENSE)
 [![CI](https://github.com/moe402com/moe-id-sdk/actions/workflows/ci.yml/badge.svg)](https://github.com/moe402com/moe-id-sdk/actions/workflows/ci.yml)
@@ -9,113 +9,31 @@
 
 ---
 
-## Table of Contents
+## Scope & Honest Architecture
 
-1. [Why MoE-ID Exists](#why-moe-id-exists)
-2. [Architecture Overview](#architecture-overview)
-3. [Post-Quantum Cryptographic Matrix (Honest Threat Model)](#post-quantum-cryptographic-matrix)
-4. [Industry Use Cases](#industry-use-cases)
-5. [Live Mainnet Contracts & Attestor Keys](#live-mainnet-contracts--attestor-keys)
-6. [Installation](#installation)
-7. [Developer Quickstarts](#developer-quickstarts)
-   - [1. Verify a Hybrid EIP-712 + ML-DSA-65 Passport Locally (~2 ms)](#1-verify-a-hybrid-eip-712--ml-dsa-65-passport-locally-2-ms)
-   - [2. Express / Next.js Middleware for Human-Backed AI Agents](#2-express--nextjs-middleware-for-human-backed-ai-agents)
-   - [3. Zero-PII Local-RAM Identity Commitments (0 Bytes Uploaded)](#3-zero-pii-local-ram-identity-commitments-0-bytes-uploaded)
-   - [4. Phone Secure Enclave Vault (Face ID / Touch ID + AES-256-GCM)](#4-phone-secure-enclave-vault-face-id--touch-id--aes-256-gcm)
-   - [5. Bridge Coinbase Verifications (Base EAS) Across 7 Chains](#5-bridge-coinbase-verifications-base-eas-across-7-chains)
-   - [6. Physical Biometric NFC Passports (ZKPassport, 130+ Countries)](#6-physical-biometric-nfc-passports-zkpassport-130-countries)
-   - [7. Solidity Smart-Contract Verification with Replay Protection](#7-solidity-smart-contract-verification-with-replay-protection)
-   - [8. Zero-Key MCP Integration for Autonomous AI Agents](#8-zero-key-mcp-integration-for-autonomous-ai-agents)
-8. [REST API Reference (`/api/x402/passport`)](#rest-api-reference-apix402passport)
-9. [SDK API Reference](#sdk-api-reference)
-10. [Development & Testing](#development--testing)
-11. [Roadmap](#roadmap)
-12. [Security & License](#security--license)
+This repository ships the **client- and verifier-side TypeScript SDK + Solidity receipt verifier** (`contracts/MoE402ReceiptVerifier.sol`):
+- **Included in this SDK:**
+  - Fail-closed Hybrid `EIP-712` + `NIST FIPS 204 ML-DSA-65` receipt & passport verification (`verifyVerdictReceipt`, `verifyPassport`, `buildPassportPromptString`, `buildAgentDelegationAuthMessage`).
+  - Independent-seed `ML-DSA-65` + `EIP-712` receipt signing (`signVerdictReceipt`, `signVerdictPostQuantum`).
+  - Local-RAM 256-bit salted Zero-PII commitments (`createLocalZeroPiiCommitment`).
+  - Browser/Phone `AES-256-GCM` vault with WebAuthn PRF / `PBKDF2-SHA256` (600,000 rounds), overwrite protection, and encrypted JSON backup export/import (`biometricVault.ts`).
+  - Browser-safe Base Mainnet Coinbase Verifications EAS reader (`checkCoinbaseVerificationsOnBase`) verifying canonical attester, schema, recipient, revocation, and expiry.
+  - Ethereum L1 / EVM Solidity verifier (`contracts/MoE402ReceiptVerifier.sol`).
+- **Hosted on the MoE402 Server (`https://moe402.com/api/x402/passport`):**
+  - Live 6-chain on-chain neural risk scoring (`wallet-risk-v1`, `rwa-compliance-v1`), OFAC screening, server-side `@zkpassport/sdk` NFC passport Noir proof verification, EIP-191 owner delegation signature verification, and issuing signed MoE-ID Passports using an independent production `MOE402_PQ_ATTESTOR_SEED`.
 
 ---
 
-## Why MoE-ID Exists
-
-Humans, regulated enterprises, and autonomous AI agents face a fundamental identity paradox:
-
-- **Web2 KYC is a honeypot:** Uploading passports, SSNs, or medical/corporate files to centralized vendors creates catastrophic breach liability and permanent loss of user privacy.
-- **Public blockchains cannot hold PII:** Storing personal identity on-chain violates HIPAA/GDPR and permanently doxxes users.
-- **Autonomous AI agents lack verifiable trust:** DeFi vaults, RWA issuers, and B2B APIs want to accept AI agents, but cannot distinguish a legitimate human-backed agent with spend limits from a sanctioned wallet, drainer, or sybil bot.
-
-**MoE-ID solves all three with one composable stack:**
-1. **Verify Privately on Device (0 Bytes of PII Uploaded):** Prove `Unique Human`, `18+`, and `Non-Sanctioned` via a physical biometric NFC passport (130+ countries via Apache 2.0 ZKPassport), an existing **Coinbase Verifications (Base EAS)** attestation, or a **Local-RAM salted commitment** — zero raw personal data ever touches MoE402 servers.
-2. **Lock Locally in Hardware Silicon:** Store your Zero-PII Identity Cards and secret salts strictly encrypted on your phone via **Apple Secure Enclave / Android StrongBox (WebAuthn PRF) + `AES-256-GCM`**.
-3. **Hybrid Post-Quantum Attestation + Live On-Chain Neural Risk AI:** Combine live 6-chain smart-contract neural risk checks (`wallet-risk-v1`, `tx-drainer-v1`, `rwa-compliance-v1`) with dual signatures — **classical `EIP-712`** (cheap Solidity verification) + **NIST FIPS 204 `ML-DSA-65`** (`3,309 B` post-quantum lattice signature, verified locally in ~2 ms).
-4. **Human → AI Agent Delegation:** Verified humans mint scoped, short-lived, revocable Passports (`maxDailyUsd`, `allowedActions`, `ownerZeroPiiCommitment`) so autonomous AI agents can transact safely without revealing who owns them.
-
----
-
-## Architecture Overview
-
-```mermaid
-flowchart LR
-    subgraph Device["User Phone / Browser RAM (0 Bytes PII Egress)"]
-        A["Physical NFC Passport (ZKPassport) / Local Credential"]
-        B["WebAuthn Secure Enclave (Face ID / Touch ID)"]
-        C["AES-256-GCM Local Vault + 256-bit Secret Salt"]
-        D["Irreversible Zero-PII Commitment (SHA-256)"]
-        A --> D
-        B --> C
-        D --> C
-    end
-
-    subgraph OnChain["MoE402 7-Chain Network"]
-        E["Coinbase Verifications (Base EAS)"]
-        F["125 Live On-Chain Neural Nets (EVMN-v1 / Solana SBF)"]
-        G["Hybrid Signer: EIP-712 + NIST FIPS 204 ML-DSA-65"]
-        E --> G
-        F --> G
-    end
-
-    subgraph Consumers["Verifiers (Zero Trust Required)"]
-        H["Solidity Vaults & Privacy Pools (MoE402ReceiptVerifier.sol)"]
-        I["Enterprise APIs & Healthcare / Fintech Backends"]
-        J["Autonomous AI Agents (MCP / x402 Delegation)"]
-    end
-
-    D -- "Commitment Hash Only (No PII)" --> G
-    G -- "Hybrid PQ Passport (300s-3600s TTL)" --> C
-    G --> H
-    G --> I
-    G --> J
-```
-
----
-
-## Post-Quantum Cryptographic Matrix
-
-We believe security teams deserve **complete cryptographic honesty** rather than marketing hype. Here is the exact quantum posture of every layer in MoE-ID today:
+## Post-Quantum Cryptographic Matrix (Honest Threat Model)
 
 | Layer | Primitive Used | Post-Quantum Status Today | Notes |
 |---|---|---|---|
-| **User Privacy / PII Data** | Zero-Data-Egress Local RAM (0 bytes sent over wire) | **100% Immune (HNDL-Safe)** | No sensitive data crosses TLS or hits any server database; nothing exists to harvest & decrypt on Q-Day. |
-| **Passport Signatures** | **NIST FIPS 204 `ML-DSA-65`** (`1,952 B` PK · `3,309 B` sig) + `EIP-712` | **Post-Quantum Safe (NIST Level 3 · 192-bit)** | Hybrid dual-signed via `@noble/post-quantum`. Cannot be forged by Shor's algorithm; verifies locally in ~2 ms. |
-| **On-Device Vault Encryption** | **`AES-256-GCM`** (keyed via WebAuthn PRF or PBKDF2-SHA256) | **Post-Quantum Safe (128-bit Grover-Safe)** | Symmetric 256-bit keys retain 128-bit security against Grover's algorithm. |
-| **Identity Commitments & Model Pins** | **`SHA-256` / `keccak256`** (256-bit salted) | **Post-Quantum Safe (128-bit Grover-Safe)** | Irreversible; quantum computers cannot invert salted 256-bit commitments to recover PII. |
+| **User Privacy / PII Data** | Zero-Data-Egress Local RAM (0 bytes sent over wire) | **100% Immune (HNDL-Safe)** | No raw PII crosses TLS or hits a server database; nothing exists to harvest & decrypt on Q-Day. |
+| **Passport Signatures** | **NIST FIPS 204 `ML-DSA-65`** (`1,952 B` PK · `3,309 B` sig) + `EIP-712` | **Post-Quantum Safe (NIST Level 3 · 192-bit)** | Uses a **strictly independent** 256-bit `MOE402_PQ_ATTESTOR_SEED` (never derived from ECDSA keys). Cannot be forged by Shor's algorithm even if ECDSA breaks; verifies locally in ~2 ms. |
+| **On-Device Vault Encryption** | **`AES-256-GCM`** via WebAuthn PRF + HKDF-SHA256 or PBKDF2-SHA256 (600k iters) | **Post-Quantum Safe (128-bit Grover-Safe)** | Non-extractable WebCrypto `CryptoKey`. Note: WebAuthn PRF output passes through browser JS before `HKDF-SHA256` derivation (standard browser WebCrypto boundary). |
+| **Identity Commitments & Model Pins** | **`SHA-256` / `keccak256`** (256-bit salted) | **Post-Quantum Safe (128-bit Grover-Safe)** | Irreversible salted 256-bit commitments; no unsalted claim hashes are emitted. |
 | **On-Chain Neural AI Weights** | `OCAWv4` / `EVMN-v1` Int4/Int8 deterministic integer arithmetic | **Post-Quantum Safe** | Pure integer math pinned by `SHA-256`; zero elliptic curves inside inference. |
 | **Upstream L1 Wallets & Gov NFC Chips** | `secp256k1` / `Ed25519` / ICAO 9303 RSA-ECDSA & Noir SNARKs | **Classical Upstream (Migrating)** | Depends on L1 PQ account abstraction & STARK migration; past user privacy remains protected because 0 bytes of PII ever leave the device. |
-
----
-
-## Industry Use Cases
-
-### 1. Coinbase / Base & Multi-Chain DeFi
-- **Portable Verified Human:** Millions of Base wallets already hold non-revoked **Coinbase Verifications (Base EAS)** attestations. MoE-ID reads Base EAS live (`0x2c7e…619C`), wraps the status inside an unlinkable Zero-PII Commitment, and signs a **Hybrid `EIP-712` + `ML-DSA-65` Passport** portable to **Ethereum L1, Arbitrum One, Solana, Circle Arc, HyperEVM, and Bitcoin**.
-- **Compliant Agentic Commerce (`x402` / AgentKit):** Verified humans delegate scoped daily spend caps (`$25/day`, `swap`, `pay_x402`) to their autonomous agents without exposing their personal wallet or identity.
-
-### 2. Healthcare & Clinical AI (HIPAA Safe-Harbor)
-- Pulls immutable 20 KB compliance models directly from on-chain bytecode into local browser/device RAM so Protected Health Information (PHI) never leaves the clinic's device (zero third-party cloud BAA exposure, HNDL-immune), paired with **NIST FIPS 204 `ML-DSA-65`** verifiable audit receipts.
-
-### 3. Banking, RWA & Compliant Privacy Pools
-- **Proof-of-Innocence:** Combines deterministic OFAC screening + live 138,397-gas on-chain neural scoring (`wallet-risk-v1`, `rwa-compliance-v1`) + Zero-PII human commitments so Privacy Pools and tokenized T-Bill vaults stay compliant without doxxing honest users.
-
-### 4. Universal Human Verification (No Exchange Required)
-- Anyone in **130+ countries** with a biometric ePassport can tap their passport to their phone via Apache 2.0 **ZKPassport**, prove `Unique Human` + `18+` + `Non-Sanctioned` locally, and mint a Hybrid Post-Quantum MoE-ID Passport with zero centralized KYC vendor.
 
 ---
 
@@ -127,35 +45,42 @@ We believe security teams deserve **complete cryptographic honesty** rather than
 | **Passport Mint & Discovery API** | HTTPS (`x402`) | `https://moe402.com/api/x402/passport` |
 | **Zero-Key MCP Server (28 Tools)** | Streamable HTTP | `https://moe402.com/api/mcp` |
 | **`MoE402ReceiptVerifier.sol`** | Ethereum Mainnet (1) | `0xcdcc464fdd1ee0f51f937a1b26200b553d7e9e62` |
+| **EIP-712 Verifying Domain** | Base Mainnet (`chainId: 8453`) | `0xE290263A4aeD9c5E9f840BfC3B45300d79302476` (`MoEPaymentRouter`) |
 | **Trusted `EIP-712` Attestor** | Multi-Chain | `0x19dbDea29a4d5Da621a5612Ba82D13489b636B73` |
-| **Live `ML-DSA-65` (FIPS 204) Fingerprint** | Multi-Chain | `0x062011d6e6cb81fe96af6386316efabb9dfb0ec1fe73275af54a0e85837c5f41` |
+| **Independent `ML-DSA-65` (FIPS 204) Fingerprint** | Multi-Chain | `0x559f2ae19a58e16554cdc1a0e0810313e4572d3a42233bc90f62916cfba3fee3` |
 | **Base Coinbase Verifications Indexer** | Base Mainnet (8453) | `0x2c7eE1E5f416dfF40054c27A62f7B357C4E8619C` |
+| **Base Canonical Coinbase EAS Attester** | Base Mainnet (8453) | `0x357458739F90461b99789350868CD7CF330Dd7EE` |
 | **Base Canonical EAS Predeploy** | Base Mainnet (8453) | `0x4200000000000000000000000000000000000021` |
 
 ---
 
 ## Installation
 
+Until `@moe402/moe-id-sdk` is published to npm, install directly from GitHub or build from source:
+
 ```bash
+# Option A: Install directly from GitHub
+npm install github:moe402com/moe-id-sdk
+
+# Option B: Clone & build locally
 git clone https://github.com/moe402com/moe-id-sdk.git
 cd moe-id-sdk
-npm install
+npm ci
 npm run build
 ```
 
-Zero bloat: only two audited runtime dependencies — **`@noble/post-quantum`** (NIST FIPS 204 `ML-DSA-65`) and **`viem`** (`EIP-712` & Base EAS RPC).
+Zero bloat: only two runtime dependencies — **`@noble/post-quantum`** (NIST FIPS 204 `ML-DSA-65`) and **`viem`** (`EIP-712`, `EIP-191`, & Base EAS RPC).
 
 ---
 
 ## Developer Quickstarts
 
-### 1. Verify a Hybrid `EIP-712` + `ML-DSA-65` Passport Locally (~2 ms)
+### 1. Verify a Live Hybrid `EIP-712` + `ML-DSA-65` Passport (~2 ms)
+
+Always use `verifyPassport()` (not raw receipt verification alone) so outer passport metadata (`decision`, `mode`, `chain`, `agentDelegation`) is cryptographically recomputed against the signed `promptHash`:
 
 ```ts
-import {
-  verifyVerdictReceipt,
-  MOE402_LIVE_CONSTANTS,
-} from "@moe402/moe-id-sdk";
+import { verifyPassport, MOE402_LIVE_CONSTANTS } from "@moe402/moe-id-sdk";
 
 // 1. Mint a live Passport (25 free calls per IP/wallet, then $0.01 USDC)
 const res = await fetch(MOE402_LIVE_CONSTANTS.passportApiUrl, {
@@ -169,84 +94,131 @@ const res = await fetch(MOE402_LIVE_CONSTANTS.passportApiUrl, {
 });
 const passport = await res.json();
 
-// 2. Independently verify BOTH classical EIP-712 AND post-quantum ML-DSA-65 locally:
-const check = await verifyVerdictReceipt({
-  signed: passport.verdictReceipt,
+// 2. Fail-closed verification: pins trusted EIP-712 signer, independent ML-DSA-65 fingerprint,
+//    canonical EIP-712 domain (8453 / 0xE290…2476), expiry, verdictLabel, AND recomputed promptHash:
+const check = await verifyPassport({
+  passport,
   expectedSigner: MOE402_LIVE_CONSTANTS.trustedEip712Attestor,
   expectedPqFingerprint: MOE402_LIVE_CONSTANTS.pqAttestorFingerprint,
 });
 
-if (!check.valid || !check.postQuantumValid) {
+if (!check.valid || !check.postQuantumValid || !check.promptHashMatched) {
   throw new Error(`Invalid MoE-ID Passport: ${check.reason}`);
 }
-
-console.log({
-  decision: passport.decision,                         // "ALLOW"
-  verifiedHuman: passport.humanVerification.verifiedHuman, // true (Base EAS)
-  eip712Valid: check.eip712Valid,                      // true
-  postQuantumValid: check.postQuantumValid,            // true
-  algorithm: check.postQuantumAlgorithm,               // "ML-DSA-65"
-});
 ```
 
 ### 2. Express / Next.js Middleware for Human-Backed AI Agents
 
-Gate any API route so only verified, non-sanctioned, human-backed AI agents within their delegated spend limit can execute:
+A production middleware **MUST** verify three things:
+1. **`verifyPassport()`** — pins the trusted EIP-712 signer + ML-DSA-65 fingerprint AND recomputes `promptHash` so the caller cannot raise `maxDailyUsd`, add scopes, or forge `humanBacked`.
+2. **Caller Proof-of-Possession** — verifies an EIP-191 request signature from `delegatedAgentAddress` (with a fresh request nonce/timestamp) so nobody else can replay the agent's passport.
+3. **Server-Side Cumulative Daily Spend Ledger** — tracks cumulative USD spent by `delegatedAgentAddress` over the current UTC day (checking `spentTodayUsd + orderUsd <= maxDailyUsd`), not just a single-order cap.
 
 ```ts
+import { verifyMessage, type Address, type Hex } from "viem";
 import {
-  verifyVerdictReceipt,
+  verifyPassport,
   MOE402_LIVE_CONSTANTS,
-  type SignedVerdictReceipt,
+  type VerifiablePassportShape,
 } from "@moe402/moe-id-sdk";
 
-export async function verifyAgentDelegationHeader(rawHeader: string, requiredAction: string, orderUsd: number) {
-  const passport = JSON.parse(Buffer.from(rawHeader, "base64").toString("utf8")) as {
-    decision: string;
-    verdictReceipt: SignedVerdictReceipt;
-    agentDelegation?: {
-      delegatedAgentAddress: string;
-      ownerZeroPiiCommitment: string;
-      humanBacked: boolean;
-      maxDailyUsd: number;
-      allowedActions: string[];
-    };
-  };
+export async function verifyAgentRequest(params: {
+  passportBase64: string;
+  callerAddress: Address;
+  callerRequestSignature: Hex;
+  requestChallenge: string; // e.g. `${method}:${path}:${requestNonce}:${timestamp}`
+  requiredAction: string;
+  orderUsd: number;
+  getCumulativeDailySpendUsd: (agentAddress: string) => Promise<number>;
+}) {
+  const passport = JSON.parse(
+    Buffer.from(params.passportBase64, "base64").toString("utf8")
+  ) as VerifiablePassportShape;
 
-  // 1. Cryptographically verify Hybrid EIP-712 + NIST FIPS 204 ML-DSA-65 signature & expiry
-  const sigCheck = await verifyVerdictReceipt({
-    signed: passport.verdictReceipt,
+  // 1. Fail-closed signature + promptHash recomputation + action/human/agent binding
+  const check = await verifyPassport({
+    passport,
     expectedSigner: MOE402_LIVE_CONSTANTS.trustedEip712Attestor,
     expectedPqFingerprint: MOE402_LIVE_CONSTANTS.pqAttestorFingerprint,
+    expectedDelegatedAgent: params.callerAddress,
+    requiredAction: params.requiredAction,
+    requireHumanBacked: true,
   });
-  if (!sigCheck.valid || !sigCheck.postQuantumValid) {
-    return { allowed: false, reason: sigCheck.reason || "Invalid PQ signature" };
+  if (!check.valid || !check.postQuantumValid || !check.promptHashMatched) {
+    return { allowed: false, reason: check.reason || "Invalid passport" };
+  }
+  if (passport.decision !== "ALLOW" || !passport.agentDelegation) {
+    return { allowed: false, reason: "Passport verdict is not ALLOW" };
   }
 
-  // 2. Enforce risk decision + delegation policy
-  const del = passport.agentDelegation;
-  if (passport.decision !== "ALLOW" || !del) {
-    return { allowed: false, reason: "Missing valid agent delegation or blocked risk verdict" };
+  // 2. Prove the HTTP caller actually controls `delegatedAgentAddress`
+  const callerControlsAgent = await verifyMessage({
+    address: params.callerAddress,
+    message: params.requestChallenge,
+    signature: params.callerRequestSignature,
+  });
+  if (!callerControlsAgent) {
+    return { allowed: false, reason: "Caller signature does not match delegatedAgentAddress" };
   }
-  if (!del.allowedActions.includes(requiredAction)) {
-    return { allowed: false, reason: `Action "${requiredAction}" not permitted by owner delegation` };
-  }
-  if (orderUsd > del.maxDailyUsd) {
-    return { allowed: false, reason: `Order $${orderUsd} exceeds delegated cap $${del.maxDailyUsd}/day` };
+
+  // 3. Enforce cumulative daily spend cap server-side (not per-order only)
+  const spentTodayUsd = await params.getCumulativeDailySpendUsd(params.callerAddress);
+  if (spentTodayUsd + params.orderUsd > passport.agentDelegation.maxDailyUsd) {
+    return {
+      allowed: false,
+      reason: `Cumulative spend ($${spentTodayUsd + params.orderUsd}) exceeds daily cap $${passport.agentDelegation.maxDailyUsd}`,
+    };
   }
 
   return {
     allowed: true,
-    agentAddress: del.delegatedAgentAddress,
-    ownerZeroPiiCommitment: del.ownerZeroPiiCommitment,
-    humanBacked: del.humanBacked,
+    agentAddress: passport.agentDelegation.delegatedAgentAddress,
+    ownerZeroPiiCommitment: passport.agentDelegation.ownerZeroPiiCommitment,
   };
 }
 ```
 
-### 3. Zero-PII Local-RAM Identity Commitments (0 Bytes Uploaded)
+### 3. Mint a Cryptographically Authorized Human → AI Agent Delegation
 
-Hash and salt sensitive credentials inside browser/device RAM before requesting a Passport:
+The server (`POST /api/x402/passport` with `mode: "agent_delegation"`) **never** trusts self-asserted `humanVerified` flags. The human owner must sign the canonical authorization message (`buildAgentDelegationAuthMessage`) with their wallet (`ownerSignature`), and the server independently checks Base EAS on `ownerAddress` (or verifies a `zkPassportProof`):
+
+```ts
+import { buildAgentDelegationAuthMessage, MOE402_LIVE_CONSTANTS } from "@moe402/moe-id-sdk";
+
+const nonce = crypto.randomUUID();
+const expiresAt = Math.floor(Date.now() / 1000) + 300;
+const authMessage = buildAgentDelegationAuthMessage({
+  ownerAddress,
+  agentAddress,
+  chain: "base",
+  maxDailyUsd: 25,
+  allowedActions: ["oracle", "pay_x402"],
+  nonce,
+  expiresAt,
+});
+const ownerSignature = await walletClient.signMessage({ message: authMessage });
+
+const res = await fetch(MOE402_LIVE_CONSTANTS.passportApiUrl, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({
+    subjectAddress: agentAddress,
+    chain: "base",
+    mode: "agent_delegation",
+    ttlSeconds: 3600,
+    delegation: {
+      ownerAddress,
+      ownerSignature,
+      nonce,
+      expiresAt,
+      maxDailyUsd: 25,
+      allowedActions: ["oracle", "pay_x402"],
+    },
+  }),
+});
+```
+
+### 4. Zero-PII Local-RAM Identity Commitments (0 Bytes Uploaded)
 
 ```ts
 import { createLocalZeroPiiCommitment } from "@moe402/moe-id-sdk";
@@ -256,109 +228,97 @@ const localCommit = await createLocalZeroPiiCommitment({
   privateClaimText: "Accredited Investor CPA Letter #994821 — Jane Doe", // Stays strictly in RAM
 });
 
-console.log(localCommit.bytesUploaded); // 0
-// Store `localCommit.saltHex` locally in your encrypted phone vault.
-// Pass ONLY `localCommit.commitmentHex` in POST /api/x402/passport -> { localCommitment }.
+// Store `localCommit.saltHex` locally in your encrypted vault (required to reopen).
+// Passing a malformed `customSaltHex` throws an error (never silently swaps to a random salt).
 ```
 
-### 4. Phone Secure Enclave Vault (Face ID / Touch ID + `AES-256-GCM`)
+### 5. Browser / Phone Encrypted Vault (`AES-256-GCM`, Overwrite Guard & Backup)
+
+> **Safari ITP Warning:** Safari evicts script-written `localStorage` after 7 days of inactivity unless the web app is added to the iOS Home Screen. Always prompt users to export an encrypted backup (`exportEncryptedVaultJson()`) after saving secret salts.
 
 ```ts
 import {
   isPlatformPasskeyAvailable,
   createSecureEnclaveVault,
-  unlockSecureEnclaveVault,
   createPassphraseVault,
-  saveUnlockedVaultPayload,
-  wipeLocalVault,
+  exportEncryptedVaultJson,
+  importEncryptedVaultJson,
 } from "@moe402/moe-id-sdk";
 
-// On iPhone Safari, Android Chrome, or Mac Touch ID:
 const hasBiometrics = await isPlatformPasskeyAvailable();
 const vault = hasBiometrics
-  ? await createSecureEnclaveVault() // WebAuthn PRF -> Hardware Secure Enclave -> AES-256-GCM
-  : await createPassphraseVault("my-local-device-pin"); // PBKDF2-SHA256 (250k iters) -> AES-256-GCM
+  ? await createSecureEnclaveVault() // WebAuthn PRF -> HKDF-SHA256 -> AES-256-GCM (refuses silent overwrite)
+  : await createPassphraseVault("correct-horse-battery-staple"); // >=10 chars, PBKDF2-SHA256 600,000 rounds
+
+const encryptedBackupJson = exportEncryptedVaultJson();
+// Later on a new browser/device:
+// importEncryptedVaultJson(encryptedBackupJson!);
 ```
 
-### 5. Bridge Coinbase Verifications (Base EAS) Across 7 Chains
+### 6. Bridge Coinbase Verifications (Base EAS) Across 7 Chains
 
 ```ts
 import { checkCoinbaseVerificationsOnBase } from "@moe402/moe-id-sdk";
 
+// Browser-safe (no process.env crash). Verifies canonical Coinbase attester, schema, recipient,
+// revocationTime == 0, and non-expired timestamp on Base Mainnet.
 const eas = await checkCoinbaseVerificationsOnBase("0x849151d7D0bF1F34b70d5caD5149D28CC2308bf1");
-console.log(eas);
-// -> {
-//   checkedOnBase: true,
-//   verifiedHuman: true,
-//   verifiedAccount: true,
-//   attestationUid: "0x83f13fcd31e366a1832f99bc8fad4ce760f6830e8bbf21224176a8cee199225f",
-//   provider: "Coinbase Verifications (Base EAS)",
-//   portableCrossChain: true
-// }
 ```
 
-### 6. Physical Biometric NFC Passports (ZKPassport, 130+ Countries)
+### 7. Solidity Smart-Contract Verification (Bound to `msg.sender` & Pinned Weights)
 
-Open **[https://moe402.com/id](https://moe402.com/id)** → **Mint Human ID** → **`Scan Physical Passport (NFC)`**, or submit a verified `@zkpassport/sdk` proof payload directly to `POST /api/x402/passport`:
-
-```json
-{
-  "subjectAddress": "0xYourWallet",
-  "chain": "ethereum",
-  "mode": "privacy_pool",
-  "zkPassportProof": {
-    "proofs": ["...Noir ZKProof results generated locally on phone..."],
-    "queryResult": { "...": "..." },
-    "requireAgeOver18": true,
-    "requireSanctionsCheck": true
-  }
-}
-```
-
-MoE402 reconstructs the exact query server-side (`gte("age", 18)` + `sanctions("all", "all")`), rejects `devMode` mock proofs, verifies Tier 1 government-signed NFC chip credentials, and wraps the unique nullifier into a Hybrid `EIP-712` + `ML-DSA-65` Passport.
-
-### 7. Solidity Smart-Contract Verification with Replay Protection
-
-Copy [`contracts/MoE402ReceiptVerifier.sol`](./contracts/MoE402ReceiptVerifier.sol) or call the live Ethereum Mainnet deployment (`0xcdcc464fdd1ee0f51f937a1b26200b553d7e9e62`):
+Never accept `expectedPromptHash` or `expectedModelWeightsHash` as untrusted caller arguments! Compute `expectedPromptHash` on-chain from `msg.sender` + `address(this)` and pin `EXPECTED_MODEL_WEIGHTS_HASH` as a contract `immutable`:
 
 ```solidity
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.28;
 
 import {MoE402ReceiptVerifier} from "./MoE402ReceiptVerifier.sol";
+import {Strings} from "@openzeppelin/contracts/utils/Strings.sol";
 
 contract PrivacyVaultGate {
     MoE402ReceiptVerifier public immutable verifier;
+    bytes32 public immutable EXPECTED_MODEL_WEIGHTS_HASH;
     mapping(bytes32 => bool) public usedReceipts;
 
-    constructor(address verifier_) {
+    constructor(address verifier_, bytes32 expectedModelWeightsHash_) {
         verifier = MoE402ReceiptVerifier(verifier_);
+        EXPECTED_MODEL_WEIGHTS_HASH = expectedModelWeightsHash_;
     }
 
     function depositWithPassport(
         MoE402ReceiptVerifier.VerdictReceipt calldata r,
         bytes calldata sig,
-        bytes32 expectedPromptHash,
-        bytes32 expectedModelWeightsHash
+        string calldata nonce
     ) external payable {
         require(r.chainId == block.chainid, "Wrong chain");
-        require(r.promptHash == expectedPromptHash, "Context mismatch");
+
+        // Compute the exact canonical promptHash on-chain bound to msg.sender + address(this) + nonce
+        // (matching MoE402's `buildPassportPromptString` when minted with subjectCommitment = sha256 or
+        // direct wallet-bound mode, plus targetContract = address(this) and action = "deposit")
+        string memory expectedPrompt = string.concat(
+            "kya-passport:privacy_pool:ethereum:",
+            Strings.toHexString(msg.sender),
+            ":target=",
+            Strings.toHexString(address(this)),
+            ":action=deposit:nonce=",
+            nonce
+        );
+        require(r.promptHash == keccak256(bytes(expectedPrompt)), "Caller or contract mismatch");
 
         bytes32 receiptId = verifier.hashReceipt(r);
         require(!usedReceipts[receiptId], "Receipt already consumed");
         usedReceipts[receiptId] = true;
 
-        // Reverts unless validly signed by MoE402, unexpired, ALLOW/PASS, score >= 70, and exact weight pin
-        verifier.requireFreshPass(r, sig, 70, expectedModelWeightsHash);
+        // Enforces trusted attestor signature, unexpired TTL, ALLOW/PASS verdict, score >= 70, and immutable model weights
+        verifier.requireFreshPass(r, sig, 70, EXPECTED_MODEL_WEIGHTS_HASH);
 
-        // Proceed with compliant private deposit...
+        // Proceed with compliant deposit...
     }
 }
 ```
 
 ### 8. Zero-Key MCP Integration for Autonomous AI Agents
-
-Add MoE402's 28-tool Streamable HTTP MCP server to Claude, Cursor, Codex, or Bankr with **zero API keys**:
 
 ```json
 {
@@ -370,16 +330,9 @@ Add MoE402's 28-tool Streamable HTTP MCP server to Claude, Cursor, Codex, or Ban
 }
 ```
 
-Call tool `moe402_x402_passport` to mint or inspect a Hybrid `EIP-712` + `ML-DSA-65` Passport directly inside any agent workflow.
-
 ---
 
-## REST API Reference (`/api/x402/passport`)
-
-### `GET https://moe402.com/api/x402/passport`
-Returns the live **Post-Quantum Attestor public key fingerprint** (`postQuantumAttestor`), x402 `$0.01` USDC billing schema, and supported chains/modes.
-
-### `POST https://moe402.com/api/x402/passport`
+## REST API Reference (`POST https://moe402.com/api/x402/passport`)
 
 | Field | Type | Required | Description |
 |---|---|---|---|
@@ -387,63 +340,34 @@ Returns the live **Post-Quantum Attestor public key fingerprint** (`postQuantumA
 | `chain` | `string` | No | `ethereum`, `base` (default), `arbitrum`, `solana`, `arc`, or `hyperliquid`. |
 | `mode` | `string` | No | `kya` (default), `privacy_pool`, `rwa_transfer`, or `agent_delegation`. |
 | `localCommitment` | `0x...` (64 hex) | No | Optional 256-bit salted SHA-256 commitment computed locally in device RAM. |
-| `zkPassportProof` | `object` | No | Optional physical NFC passport Noir ZK proof bundle (`proofs`, `queryResult`). |
-| `delegation` | `object` | No | For `mode: "agent_delegation"`: `{ ownerCommitment, maxDailyUsd, allowedActions, humanVerified }`. |
-| `targetContract` | `string` | No | Optional vault/hook contract address bound into `promptHash` to prevent cross-contract replay. |
+| `zkPassportProof` | `object` | No | Optional physical NFC passport Noir ZK proof bundle verified server-side via `@zkpassport/sdk`. |
+| `delegation` | `object` | For `agent_delegation` | `{ ownerAddress, ownerSignature, nonce, expiresAt, maxDailyUsd, allowedActions, ownerCommitment? }`. Requires valid EIP-191 `ownerSignature` (or verified `zkPassportProof`). |
+| `targetContract` | `string` | No | Optional vault/hook contract address bound into `promptHash`. |
 | `action` | `string` | No | Optional action label (`deposit`, `withdraw`, `swap`) bound into `promptHash`. |
 | `nonce` | `string` | No | Optional single-use nonce bound into `promptHash`. |
-| `ttlSeconds` | `number` | No | Freshness window `60..3600` (default `300` seconds). |
-
-**Pricing:** **25 free calls** per wallet/IP (500 free calls for registered partners at [moe402.com/partners](https://moe402.com/partners)), then **$0.01 Base USDC** via x402 or Universal `$0.50` Credits (`$0.00` on `[ABSTAIN]`).
-
----
-
-## SDK API Reference
-
-- **Post-Quantum Crypto (`src/postQuantumIdentity.ts`)**
-  - `signVerdictPostQuantum(fields, seedSecret)` — Signs canonical verdict fields with NIST FIPS 204 `ML-DSA-65`.
-  - `verifyVerdictPostQuantum({ fields, pq, expectedFingerprint })` — Cryptographically verifies a `3,309 B` `ML-DSA-65` signature (~2 ms).
-  - `createLocalZeroPiiCommitment({ walletAddress, privateClaimText, customSaltHex })` — Generates a 256-bit salted Zero-PII commitment locally (`bytesUploaded: 0`).
-  - `getPublicPqAttestorInfo(seedSecret)` — Returns algorithm metadata and SHA-256 public key fingerprint.
-- **Hybrid Receipts (`src/verdictReceipt.ts`)**
-  - `signVerdictReceipt(params)` — Issues a dual-signed `EIP-712` + `ML-DSA-65` `SignedVerdictReceipt`.
-  - `verifyVerdictReceipt({ signed, expectedSigner, expectedPqFingerprint, nowSec })` — Fail-closed verification of both classical `EIP-712` and post-quantum `ML-DSA-65` signatures plus TTL expiry.
-- **Phone Secure Enclave Vault (`src/biometricVault.ts`)**
-  - `isPlatformPasskeyAvailable()` — Detects Face ID / Touch ID / Android StrongBox WebAuthn support.
-  - `createSecureEnclaveVault()` / `unlockSecureEnclaveVault()` — WebAuthn PRF → `AES-256-GCM` device vault.
-  - `createPassphraseVault(pin)` / `unlockPassphraseVault(pin)` — PBKDF2-SHA256 (250k rounds) → `AES-256-GCM` fallback.
-  - `encryptVaultPayload(key, payload)` / `decryptVaultPayload(key, ivHex, ciphertextHex)` — Pure `AES-256-GCM` helpers.
-- **Base EAS Bridge (`src/coinbaseEasBridge.ts`)**
-  - `checkCoinbaseVerificationsOnBase(walletAddress)` — Reads live non-revoked Coinbase Verified Account & Verified Country EAS attestations from Base Mainnet.
+| `ttlSeconds` | `number` | No | Freshness window **`60..3600`** seconds (default `300`). |
 
 ---
 
 ## Development & Testing
 
 ```bash
-npm install
+npm ci
 npm run typecheck
 npm run build
 npm test
 ```
 
-All cryptographic tests verify:
-- Real **NIST FIPS 204 `ML-DSA-65`** keygen, signing (`3,309 B`), verification (`~1–2 ms`), and 1-bit tamper rejection.
-- End-to-end **Hybrid `EIP-712` + `ML-DSA-65`** receipt verification and fail-closed rejection on mutated PQ signatures.
-- **Zero-PII Local-RAM commitments** (zero plaintext leakage) and **`AES-256-GCM` vault** encryption/decryption + wrong-key rejection.
-
----
-
-## Roadmap
-
-- **Live Today:** Hybrid `EIP-712` + `NIST FIPS 204 ML-DSA-65` Passports, Physical NFC ePassports (ZKPassport), Coinbase Verifications (Base EAS) cross-chain bridge, Human → AI Agent Delegation, and Face ID / AES-256 Web PWA (`/id`).
-- **Next:** Native iOS & Android **MoE-ID** mobile app with direct Apple **CoreNFC (`NFCISO7816Tag`)** + Android **`IsoDep`** passport scanning (zero companion app handoff).
-- **Upcoming:** `zkTLS` web-proof connectors (prove bank/brokerage accreditation or GitHub org ownership without sharing logins), Confidential TEE document verification for unstructured enterprise KYB/HIPAA PDFs, and hash-based **STARK** client proofs for 100% end-to-end post-quantum identity.
+The adversarial test suite (`test/moeIdSdk.test.ts`) verifies all critical security invariants:
+- Rejects reusing an ECDSA private key as the `ML-DSA-65` seed.
+- Rejects self-signed attacker receipts, stripped `postQuantum` blocks, wrong PQ fingerprints, 1-bit signature mutations, wrong EIP-712 domains, and expired timestamps.
+- Rejects mutated `verdictLabel` (`BLOCK` → `ALLOW`) and mutated outer `agentDelegation` caps/actions via `verifyPassport()` `promptHash` recomputation.
+- Enforces `60s` minimum TTL, rejects malformed `customSaltHex`, omits unsalted `claimSha256`, enforces `>= 10`-char passphrases with `600,000` PBKDF2 rounds, blocks silent vault overwrites, and verifies encrypted backup export/import.
 
 ---
 
 ## Security & License
 
-- **Security disclosures:** See [SECURITY.md](./SECURITY.md) or email `hello@moe402.com`.
-- **Live Demo & Docs:** [moe402.com/id](https://moe402.com/id) · [moe402.com/docs](https://moe402.com/docs) · [moe402.com/labs](https://moe402.com/labs)
+- **Security policy & responsible disclosure:** See [SECURITY.md](./SECURITY.md) or email `hello@moe402.com`.
+- **Live PWA & Docs:** [moe402.com/id](https://moe402.com/id) · [moe402.com/docs](https://moe402.com/docs)
 - **License:** [MIT License](./LICENSE)

@@ -1,11 +1,12 @@
 /**
  * MoE402 Post-Quantum Hybrid Digital Identity & Receipt Cryptography (`postQuantumIdentity.ts`)
  *
- * Implements REAL NIST FIPS 204 ML-DSA-65 (Dilithium3, NIST Security Level 3) signatures
- * alongside 256-bit SHA-256 Zero-PII salted identity commitments.
+ * Implements REAL NIST FIPS 204 ML-DSA-65 (NIST Security Level 3) signatures
+ * with a strictly INDEPENDENT post-quantum seed (`MOE402_PQ_ATTESTOR_SEED` — NEVER
+ * derived from ECDSA or relayer private keys), alongside salted 256-bit Zero-PII commitments.
  *
  * 100% WebCrypto + pure TypeScript (`@noble/post-quantum/ml-dsa.js`) — runs identically in
- * Node.js, Vercel Serverless, and the user's local browser RAM with zero server dependency.
+ * Node.js, Vercel Serverless, and browser RAM with zero server dependency.
  */
 
 import { ml_dsa65 } from "@noble/post-quantum/ml-dsa.js";
@@ -13,7 +14,10 @@ import { ml_dsa65 } from "@noble/post-quantum/ml-dsa.js";
 export const PQ_ALGORITHM = "ML-DSA-65" as const;
 export const PQ_STANDARD = "NIST FIPS 204" as const;
 export const PQ_SECURITY_LEVEL = "NIST Level 3 (192-bit Post-Quantum)" as const;
-const PQ_DOMAIN_PREFIX = "moe402-pq-mldsa65-v1:";
+export const LIVE_PQ_ATTESTOR_FINGERPRINT =
+  "0x559f2ae19a58e16554cdc1a0e0810313e4572d3a42233bc90f62916cfba3fee3" as const;
+
+const PQ_DOMAIN_PREFIX = "moe402-pq-mldsa65-v2:";
 
 export interface PostQuantumSignatureBlock {
   algorithm: typeof PQ_ALGORITHM;
@@ -29,12 +33,15 @@ export interface PostQuantumSignatureBlock {
 }
 
 export interface PostQuantumReceiptFields {
+  domainChainId: number | string;
+  verifyingContract: string;
   promptHash: string;
   modelWeightsHash: string;
   toolDataHash: string;
   chainId: string;
   blockNumber: string;
   verdict: number;
+  verdictLabel: string;
   score: number;
   issuedAt: string;
   expiresAt: string;
@@ -43,10 +50,8 @@ export interface PostQuantumReceiptFields {
 export interface ZeroPiiLocalCommitment {
   commitmentHex: `0x${string}`;
   saltHex: `0x${string}`;
-  claimSha256: `0x${string}`;
   walletBound: string;
-  bytesUploaded: 0;
-  algorithm: "SHA-256 (128-bit Grover Post-Quantum Safe)";
+  algorithm: "SHA-256 salted (128-bit Grover Post-Quantum Safe)";
 }
 
 export function bytesToHex(bytes: Uint8Array): `0x${string}` {
@@ -82,12 +87,15 @@ export async function sha256Hex(input: Uint8Array | string): Promise<`0x${string
 export function canonicalizeVerdictForPq(fields: PostQuantumReceiptFields): string {
   return [
     PQ_DOMAIN_PREFIX,
+    `domainChainId=${String(fields.domainChainId)}`,
+    `verifyingContract=${fields.verifyingContract.trim().toLowerCase()}`,
     `promptHash=${fields.promptHash.toLowerCase()}`,
     `modelWeightsHash=${fields.modelWeightsHash.toLowerCase()}`,
     `toolDataHash=${fields.toolDataHash.toLowerCase()}`,
     `chainId=${String(fields.chainId)}`,
     `blockNumber=${String(fields.blockNumber)}`,
     `verdict=${Number(fields.verdict)}`,
+    `verdictLabel=${fields.verdictLabel.trim().toUpperCase()}`,
     `score=${Number(fields.score)}`,
     `issuedAt=${String(fields.issuedAt)}`,
     `expiresAt=${String(fields.expiresAt)}`,
@@ -99,23 +107,20 @@ const keypairCache = new Map<
   { publicKey: Uint8Array; secretKey: Uint8Array; publicKeyHex: `0x${string}`; fingerprint: `0x${string}` }
 >();
 
-function getDefaultPqSeedMaterial(): string | null {
+/**
+ * Strictly reads ONLY the dedicated independent `MOE402_PQ_ATTESTOR_SEED`.
+ * NEVER falls back to ECDSA / relayer private keys (which would break hybrid PQ security).
+ */
+function getIndependentPqSeedMaterial(): string | null {
   if (typeof process === "undefined" || !process.env) return null;
-  const raw = (
-    process.env.MOE402_PQ_ATTESTOR_SEED ??
-    process.env.MOE402_ATTESTOR_PRIVATE_KEY ??
-    process.env.ARENA_RELAYER_PRIVATE_KEY ??
-    process.env.X402_RELAYER_PRIVATE_KEY ??
-    ""
-  ).trim();
-  return raw || null;
+  const raw = (process.env.MOE402_PQ_ATTESTOR_SEED ?? "").trim();
+  return raw.length >= 32 ? raw : null;
 }
 
-export async function derivePqAttestorKeypair(seedSecretOverride?: string) {
-  const secret = (seedSecretOverride ?? getDefaultPqSeedMaterial() ?? "").trim();
-  if (!secret) return null;
+export async function derivePqAttestorKeypair(independentPqSeedOverride?: string) {
+  const secret = (independentPqSeedOverride ?? getIndependentPqSeedMaterial() ?? "").trim();
+  if (!secret || secret.length < 32) return null;
 
-  // Domain-separated 32-byte seed derivation (SHA-256)
   const seed = await sha256Bytes(`moe402-pq-mldsa65-attestor-seed-v1:${secret}`);
   const cacheKey = bytesToHex(seed);
   const cached = keypairCache.get(cacheKey);
@@ -129,8 +134,9 @@ export async function derivePqAttestorKeypair(seedSecretOverride?: string) {
   return entry;
 }
 
-export async function getPublicPqAttestorInfo(seedSecretOverride?: string): Promise<{
+export async function getPublicPqAttestorInfo(independentPqSeedOverride?: string): Promise<{
   configured: boolean;
+  independentFromEcdsa: true;
   algorithm: typeof PQ_ALGORITHM;
   standard: typeof PQ_STANDARD;
   securityLevel: typeof PQ_SECURITY_LEVEL;
@@ -138,9 +144,10 @@ export async function getPublicPqAttestorInfo(seedSecretOverride?: string): Prom
   publicKeyBytes: number;
   signatureBytes: number;
 }> {
-  const kp = await derivePqAttestorKeypair(seedSecretOverride);
+  const kp = await derivePqAttestorKeypair(independentPqSeedOverride);
   return {
     configured: Boolean(kp),
+    independentFromEcdsa: true,
     algorithm: PQ_ALGORITHM,
     standard: PQ_STANDARD,
     securityLevel: PQ_SECURITY_LEVEL,
@@ -151,14 +158,19 @@ export async function getPublicPqAttestorInfo(seedSecretOverride?: string): Prom
 }
 
 /**
- * Signs canonical MoE402 verdict receipt fields with NIST FIPS 204 ML-DSA-65.
+ * Signs canonical MoE402 verdict receipt fields (including EIP-712 domain & verdictLabel)
+ * with NIST FIPS 204 ML-DSA-65 using an independent PQ seed.
  */
 export async function signVerdictPostQuantum(
   fields: PostQuantumReceiptFields,
-  seedSecretOverride?: string
-): Promise<PostQuantumSignatureBlock | null> {
-  const kp = await derivePqAttestorKeypair(seedSecretOverride);
-  if (!kp) return null;
+  independentPqSeedOverride?: string
+): Promise<PostQuantumSignatureBlock> {
+  const kp = await derivePqAttestorKeypair(independentPqSeedOverride);
+  if (!kp) {
+    throw new Error(
+      "Independent post-quantum seed missing. Set MOE402_PQ_ATTESTOR_SEED (32+ bytes, distinct from ECDSA keys)."
+    );
+  }
 
   const canonical = canonicalizeVerdictForPq(fields);
   const messageBytes = new TextEncoder().encode(canonical);
@@ -181,12 +193,12 @@ export async function signVerdictPostQuantum(
 
 /**
  * Cryptographically verifies a NIST FIPS 204 ML-DSA-65 signature over MoE402 receipt fields.
- * Runs cleanly in both Node.js and the user's browser (~1-2 ms).
+ * Requires `expectedFingerprint` so attacker-chosen public keys are ALWAYS rejected.
  */
 export async function verifyVerdictPostQuantum(params: {
   fields: PostQuantumReceiptFields;
   pq: PostQuantumSignatureBlock;
-  expectedFingerprint?: string;
+  expectedFingerprint: string;
 }): Promise<{
   valid: boolean;
   algorithm: string;
@@ -197,6 +209,16 @@ export async function verifyVerdictPostQuantum(params: {
 }> {
   const t0 = typeof performance !== "undefined" ? performance.now() : Date.now();
   const { fields, pq, expectedFingerprint } = params;
+
+  if (!expectedFingerprint || !/^0x[a-fA-F0-9]{64}$/.test(expectedFingerprint.trim())) {
+    return {
+      valid: false,
+      algorithm: PQ_ALGORITHM,
+      standard: PQ_STANDARD,
+      verifyMs: 0,
+      reason: "expectedFingerprint (trusted 32-byte ML-DSA-65 public key SHA-256) is required.",
+    };
+  }
 
   if (!pq || pq.algorithm !== PQ_ALGORITHM || !pq.publicKeyHex || !pq.signatureHex) {
     return {
@@ -239,7 +261,7 @@ export async function verifyVerdictPostQuantum(params: {
       reason: "ML-DSA-65 public key fingerprint mismatch.",
     };
   }
-  if (expectedFingerprint && computedFingerprint.toLowerCase() !== expectedFingerprint.toLowerCase()) {
+  if (computedFingerprint.toLowerCase() !== expectedFingerprint.trim().toLowerCase()) {
     return {
       valid: false,
       algorithm: PQ_ALGORITHM,
@@ -258,7 +280,7 @@ export async function verifyVerdictPostQuantum(params: {
       algorithm: PQ_ALGORITHM,
       standard: PQ_STANDARD,
       verifyMs: 0,
-      reason: "Receipt fields were tampered with (SHA-256 digest mismatch).",
+      reason: "Receipt fields or domain were tampered with (SHA-256 digest mismatch).",
     };
   }
 
@@ -285,8 +307,9 @@ export async function verifyVerdictPostQuantum(params: {
 }
 
 /**
- * Generates a salted 256-bit Zero-PII identity commitment locally in browser RAM.
- * 0 bytes of private credentials/PII ever leave the device (immune to Harvest-Now-Decrypt-Later).
+ * Generates a salted 256-bit Zero-PII identity commitment locally in browser/device RAM.
+ * - Throws if `customSaltHex` is supplied and not an exact 32-byte (64-hex) string.
+ * - Never returns an unsalted hash of the claim (prevents brute-forcing low-entropy PII like SSNs).
  */
 export async function createLocalZeroPiiCommitment(params: {
   walletAddress: string;
@@ -295,21 +318,23 @@ export async function createLocalZeroPiiCommitment(params: {
 }): Promise<ZeroPiiLocalCommitment> {
   const walletBound = params.walletAddress.trim().toLowerCase();
   let saltBytes: Uint8Array;
-  if (params.customSaltHex) {
+  if (params.customSaltHex !== undefined) {
     const parsed = hexToBytesStrict(params.customSaltHex);
-    saltBytes = parsed && parsed.length === 32 ? parsed : globalThis.crypto.getRandomValues(new Uint8Array(32));
+    if (!parsed || parsed.length !== 32) {
+      throw new Error("Invalid customSaltHex: must be an exact 32-byte (64 hex char) string.");
+    }
+    saltBytes = parsed;
   } else {
     saltBytes = globalThis.crypto.getRandomValues(new Uint8Array(32));
   }
   const saltHex = bytesToHex(saltBytes);
-  const claimSha256 = await sha256Hex(params.privateClaimText.trim());
-  const commitmentHex = await sha256Hex(`moe402-pq-id-v1:${walletBound}:${saltHex}:${claimSha256}`);
+  const commitmentHex = await sha256Hex(
+    `moe402-pq-id-v2:${walletBound}:${saltHex}:${params.privateClaimText.trim()}`
+  );
   return {
     commitmentHex,
     saltHex,
-    claimSha256,
     walletBound,
-    bytesUploaded: 0,
-    algorithm: "SHA-256 (128-bit Grover Post-Quantum Safe)",
+    algorithm: "SHA-256 salted (128-bit Grover Post-Quantum Safe)",
   };
 }
