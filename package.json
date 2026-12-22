@@ -1,0 +1,51 @@
+{
+  "name": "@moe402/moe-id-sdk",
+  "version": "1.0.0",
+  "description": "Open-source Zero-PII Post-Quantum (NIST FIPS 204 ML-DSA-65 + EIP-712) Digital Identity, Face ID Secure Enclave Vault, Base EAS Bridge & AI Agent Delegation SDK for MoE402.",
+  "type": "module",
+  "license": "MIT",
+  "homepage": "https://moe402.com/id",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/moe402com/moe-id-sdk.git"
+  },
+  "keywords": [
+    "post-quantum",
+    "ml-dsa-65",
+    "fips-204",
+    "digital-identity",
+    "zero-pii",
+    "privacy",
+    "ai-agents",
+    "kya",
+    "eip-712",
+    "webauthn",
+    "secure-enclave",
+    "base",
+    "eas",
+    "zkpassport",
+    "x402",
+    "moe402"
+  ],
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "build": "tsc",
+    "test": "node --experimental-strip-types --test test/*.test.ts"
+  },
+  "dependencies": {
+    "@noble/post-quantum": "^0.5.4",
+    "viem": "^2.23.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "typescript": "^5.7.2"
+  }
+}
