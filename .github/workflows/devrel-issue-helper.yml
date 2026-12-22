@@ -1,0 +1,63 @@
+name: DevRel Moe — GitHub Issue Helper
+
+on:
+  issues:
+    types: [opened]
+
+# Tier-1 Zero Blast Radius: read-only repo access + issue comments only (zero write access to code/secrets)
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  devrel-reply:
+    if: github.event.issue.user.type != 'Bot'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Ask DevRel Moe & Post Grounded Technical Reply
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const issue = context.payload.issue;
+            const title = (issue.title || "").slice(0, 200);
+            const body = (issue.body || "").slice(0, 1400);
+            const question = `GitHub Issue on moe402com/moe-id-sdk\nTitle: ${title}\nBody: ${body}`;
+
+            const res = await fetch("https://moe402.com/api/builder-help", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                question,
+                context: "Public GitHub issue on https://github.com/moe402com/moe-id-sdk (MIT open-source SDK).",
+                channel: "github_issue",
+                useAi: true,
+              }),
+            });
+
+            if (!res.ok) {
+              core.warning(`DevRel API returned HTTP ${res.status}`);
+              return;
+            }
+            const data = await res.json();
+            const answer = (data.answer || "").trim();
+            if (!answer) return;
+
+            const snippetBlock = data.codeSnippet
+              ? `\n\n\`\`\`ts\n${data.codeSnippet}\n\`\`\``
+              : "";
+
+            const comment = [
+              `Hi @${issue.user.login} — thanks for opening this!`,
+              "",
+              answer + snippetBlock,
+              "",
+              "---",
+              `<sub>Automated Tier-1 DevRel reply grounded in live MoE402 docs ([moe402.com/docs](https://moe402.com/docs) · [moe402.com/id](https://moe402.com/id)). A human maintainer will also review this issue.</sub>`,
+            ].join("\n");
+
+            await github.rest.issues.createComment({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: issue.number,
+              body: comment,
+            });
