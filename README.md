@@ -60,7 +60,7 @@ Until `@moe402/moe-id-sdk` is published to npm, install directly from GitHub or 
 
 ```bash
 # Option A: Install directly from GitHub
-npm install github:moe402com/moe-id-sdk
+npm install @moe402/moe-id-sdk
 
 # Option B: Clone & build locally
 git clone https://github.com/moe402com/moe-id-sdk.git
